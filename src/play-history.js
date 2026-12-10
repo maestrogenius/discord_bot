@@ -14,19 +14,48 @@ const maxEntriesPerGuild = 100;
 const maxPlayedEntriesPerGuild = 100;
 const maxPlaylistEntriesPerGuild = 50;
 const maxAutocompleteChoices = 25;
-const maxAutocompleteValueLength = 100;
 
-let historyCache = null;
-let playedHistoryCache = null;
-let playlistHistoryCache = null;
-let historyWritePromise = Promise.resolve();
-let playedHistoryWritePromise = Promise.resolve();
-let playlistHistoryWritePromise = Promise.resolve();
+function createJsonStore(filePath) {
+  let cache = null;
+  let writeChain = Promise.resolve();
+
+  return {
+    async read() {
+      if (cache) return cache;
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        cache = JSON.parse(raw);
+      } catch {
+        cache = {};
+      }
+      return cache;
+    },
+    async write(data) {
+      cache = data;
+      const serialized = `${JSON.stringify(data, null, 2)}\n`;
+      const tmpPath = `${filePath}.${process.pid}.tmp`;
+
+      writeChain = writeChain
+        .catch(() => {})
+        .then(async () => {
+          await fs.mkdir(path.dirname(filePath), { recursive: true });
+          await fs.writeFile(tmpPath, serialized, 'utf8');
+          await fs.rename(tmpPath, filePath);
+        });
+
+      await writeChain;
+    }
+  };
+}
+
+const historyStore = createJsonStore(historyPath);
+const playedHistoryStore = createJsonStore(playedHistoryPath);
+const playlistHistoryStore = createJsonStore(playlistHistoryPath);
 
 export async function recordPlayedTrack(guildId, track) {
   if (!track?.url) return;
 
-  const history = await readPlayedHistory();
+  const history = await playedHistoryStore.read();
   const entry = {
     id: randomUUID(),
     title: track.title || track.url,
@@ -39,16 +68,16 @@ export async function recordPlayedTrack(guildId, track) {
 
   history[guildId] = [entry, ...(history[guildId] ?? [])]
     .slice(0, maxPlayedEntriesPerGuild);
-  void writePlayedHistory(history);
+  void playedHistoryStore.write(history);
 }
 
 export async function getRecentPlayedTracks(guildId, limit = 10) {
-  const history = await readPlayedHistory();
+  const history = await playedHistoryStore.read();
   return (history[guildId] ?? []).slice(0, limit);
 }
 
 export async function getPlayedTrack(guildId, entryId) {
-  const history = await readPlayedHistory();
+  const history = await playedHistoryStore.read();
   return (history[guildId] ?? []).find((entry) => entry.id === entryId) ?? null;
 }
 
@@ -56,7 +85,7 @@ export async function recordPlaylist(guildId, query, sourceType, playlistTitle =
   const url = normalizePlaylistUrl(query);
   if (!url) return;
 
-  const history = await readPlaylistHistory();
+  const history = await playlistHistoryStore.read();
   await migrateLegacyPlaylists(guildId, history);
   const guildHistory = history[guildId] ?? [];
   const existingIndex = guildHistory.findIndex((entry) => entry.url === url);
@@ -73,23 +102,23 @@ export async function recordPlaylist(guildId, query, sourceType, playlistTitle =
     addedAt: new Date().toISOString()
   });
   history[guildId] = guildHistory.slice(0, maxPlaylistEntriesPerGuild);
-  void writePlaylistHistory(history);
+  void playlistHistoryStore.write(history);
 }
 
 export async function getRecentPlaylists(guildId, limit = 50) {
-  const history = await readPlaylistHistory();
+  const history = await playlistHistoryStore.read();
   await migrateLegacyPlaylists(guildId, history);
   return (history[guildId] ?? []).slice(0, limit);
 }
 
 export async function getSavedPlaylist(guildId, entryId) {
-  const history = await readPlaylistHistory();
+  const history = await playlistHistoryStore.read();
   await migrateLegacyPlaylists(guildId, history);
   return (history[guildId] ?? []).find((entry) => entry.id === entryId) ?? null;
 }
 
 export async function refreshPlaylistTitles(guildId, entryIds) {
-  const history = await readPlaylistHistory();
+  const history = await playlistHistoryStore.read();
   await migrateLegacyPlaylists(guildId, history);
   const entries = (history[guildId] ?? [])
     .filter((entry) => entryIds.includes(entry.id))
@@ -118,12 +147,12 @@ export async function refreshPlaylistTitles(guildId, entryIds) {
   }
 
   if (changed) {
-    void writePlaylistHistory(history);
+    void playlistHistoryStore.write(history);
   }
 }
 
 export async function recordPlayQuery(guildId, userId, query) {
-  const history = await readHistory();
+  const history = await historyStore.read();
   const guildHistory = history[guildId] ?? [];
   const normalizedQuery = query.trim();
 
@@ -141,42 +170,12 @@ export async function recordPlayQuery(guildId, userId, query) {
   });
 
   history[guildId] = guildHistory.slice(0, maxEntriesPerGuild);
-  void writeHistory(history);
-}
-
-async function fetchSearchSuggestions(query, timeoutMs = 400) {
-  if (!query || query.length < 2) return [];
-
-  const url = `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(query)}`;
-  const controller = new AbortController();
-  let timeoutId;
-
-  try {
-    const promise = fetch(url, { signal: controller.signal });
-    const timer = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => {
-        controller.abort();
-        reject(new Error('Timeout'));
-      }, timeoutMs).unref();
-    });
-
-    const res = await Promise.race([promise, timer]);
-    if (!res.ok) return [];
-    const data = await res.json();
-    if (Array.isArray(data?.[1])) {
-      return data[1].filter((item) => typeof item === 'string' && item.trim());
-    }
-  } catch {
-    // Fail silently, fallback to history
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
-  return [];
+  void historyStore.write(history);
 }
 
 const autocompleteCache = new Map();
 const AUTOCOMPLETE_CACHE_TTL = 15 * 60 * 1000;
+const MAX_AUTOCOMPLETE_CACHE_SIZE = 200;
 
 function formatDurationMs(ms) {
   if (!ms || ms <= 0) return '0:00';
@@ -279,7 +278,6 @@ async function searchDeezerTracks(query, limit = 15, timeoutMs = 2000, parentSig
 export async function getHistoryChoices(guildId, focusedValue, parentSignal = null) {
   const trimmed = (focusedValue || '').trim();
 
-  // 1. Если пользователь ввел поисковый запрос (например "дора")
   if (trimmed) {
     if (isUrl(trimmed)) {
       return [{ name: trimmed.slice(0, 100), value: trimmed.slice(0, 100) }];
@@ -293,17 +291,18 @@ export async function getHistoryChoices(guildId, focusedValue, parentSignal = nu
       return cached.results;
     }
 
-    // Первичный поиск: Deezer (дает точные совпадения и форматы как в стримингах)
     let tracks = await searchDeezerTracks(trimmed, 15, 2000, parentSignal);
 
     if (parentSignal?.aborted) return [];
 
-    // Запасной поиск: iTunes (если Deezer недоступен)
     if (!tracks || tracks.length === 0) {
       tracks = await searchItunesTracks(trimmed, 15, 1200, parentSignal);
     }
 
     if (tracks && tracks.length > 0) {
+      if (autocompleteCache.size >= MAX_AUTOCOMPLETE_CACHE_SIZE) {
+        autocompleteCache.delete(autocompleteCache.keys().next().value);
+      }
       autocompleteCache.set(cacheKey, {
         timestamp: Date.now(),
         results: tracks.slice(0, maxAutocompleteChoices)
@@ -311,7 +310,6 @@ export async function getHistoryChoices(guildId, focusedValue, parentSignal = nu
       return tracks.slice(0, maxAutocompleteChoices);
     }
 
-    // Поиск по локальной истории сыгранных треков
     try {
       const needle = trimmed.toLowerCase();
       const recentPlayed = await getRecentPlayedTracks(guildId, 50);
@@ -335,7 +333,6 @@ export async function getHistoryChoices(guildId, focusedValue, parentSignal = nu
     return [];
   }
 
-  // 2. Если поле ввода пустое (показываем недавние сыгранные треки)
   try {
     const recentPlayed = await getRecentPlayedTracks(guildId, 15);
     if (Array.isArray(recentPlayed) && recentPlayed.length > 0) {
@@ -355,93 +352,12 @@ export async function getHistoryChoices(guildId, focusedValue, parentSignal = nu
   return [];
 }
 
-async function readHistory() {
-  if (historyCache) return historyCache;
-
-  try {
-    const raw = await fs.readFile(historyPath, 'utf8');
-    historyCache = JSON.parse(raw);
-  } catch {
-    historyCache = {};
-  }
-
-  return historyCache;
-}
-
-async function writeHistory(history) {
-  historyCache = history;
-  const serialized = `${JSON.stringify(history, null, 2)}\n`;
-
-  historyWritePromise = historyWritePromise
-    .catch(() => {})
-    .then(async () => {
-      await fs.mkdir(path.dirname(historyPath), { recursive: true });
-      await fs.writeFile(historyPath, serialized, 'utf8');
-    });
-
-  await historyWritePromise;
-}
-
-async function readPlayedHistory() {
-  if (playedHistoryCache) return playedHistoryCache;
-
-  try {
-    const raw = await fs.readFile(playedHistoryPath, 'utf8');
-    playedHistoryCache = JSON.parse(raw);
-  } catch {
-    playedHistoryCache = {};
-  }
-
-  return playedHistoryCache;
-}
-
-async function writePlayedHistory(history) {
-  playedHistoryCache = history;
-  const serializedHistory = `${JSON.stringify(history, null, 2)}\n`;
-
-  playedHistoryWritePromise = playedHistoryWritePromise
-    .catch(() => {})
-    .then(async () => {
-      await fs.mkdir(path.dirname(playedHistoryPath), { recursive: true });
-      await fs.writeFile(playedHistoryPath, serializedHistory, 'utf8');
-    });
-
-  await playedHistoryWritePromise;
-}
-
-async function readPlaylistHistory() {
-  if (playlistHistoryCache) return playlistHistoryCache;
-
-  try {
-    const raw = await fs.readFile(playlistHistoryPath, 'utf8');
-    playlistHistoryCache = JSON.parse(raw);
-  } catch {
-    playlistHistoryCache = {};
-  }
-
-  return playlistHistoryCache;
-}
-
-async function writePlaylistHistory(history) {
-  playlistHistoryCache = history;
-  const serializedHistory = `${JSON.stringify(history, null, 2)}\n`;
-
-  playlistHistoryWritePromise = playlistHistoryWritePromise
-    .catch(() => {})
-    .then(async () => {
-      await fs.mkdir(path.dirname(playlistHistoryPath), { recursive: true });
-      await fs.writeFile(playlistHistoryPath, serializedHistory, 'utf8');
-    });
-
-  await playlistHistoryWritePromise;
-}
-
 async function migrateLegacyPlaylists(guildId, playlistHistory) {
   if (Array.isArray(playlistHistory[guildId])) {
     return;
   }
 
-  const queryHistory = await readHistory();
+  const queryHistory = await historyStore.read();
   const entries = (queryHistory[guildId] ?? [])
     .map((entry) => ({
       sourceType: getPlaylistSourceType(entry.query),
@@ -465,7 +381,7 @@ async function migrateLegacyPlaylists(guildId, playlistHistory) {
       title: getPlaylistTitle(entry.url, entry.sourceType),
       addedAt: entry.addedAt || new Date().toISOString()
     }));
-  void writePlaylistHistory(playlistHistory);
+  void playlistHistoryStore.write(playlistHistory);
 }
 
 function normalizePlaylistUrl(value) {
@@ -477,8 +393,8 @@ function normalizePlaylistUrl(value) {
       return `https://www.youtube.com/playlist?list=${url.searchParams.get('list')}`;
     }
 
-    if (host === 'open.spotify.com' && /\/(playlist|album)\//.test(url.pathname)) {
-      return `${url.origin}${url.pathname}`;
+    if (host === 'open.spotify.com' && /\/(?:intl-[a-z-]+\/)?(playlist|album)\//.test(url.pathname)) {
+      return `${url.origin}${url.pathname.replace(/^\/intl-[a-z-]+/, '')}`;
     }
 
     return url.toString();
@@ -497,7 +413,7 @@ function getPlaylistSourceType(value) {
       return 'playlist';
     }
 
-    if (host === 'open.spotify.com' && /^\/(playlist|album)\//.test(url.pathname)) {
+    if (host === 'open.spotify.com' && /^\/(?:intl-[a-z-]+\/)?(playlist|album)\//.test(url.pathname)) {
       return 'spotify';
     }
   } catch {
@@ -532,10 +448,4 @@ async function mapWithConcurrency(items, concurrency, mapper) {
   }));
 
   return results;
-}
-
-function trimChoiceName(value) {
-  return value.length > maxAutocompleteValueLength
-    ? `${value.slice(0, maxAutocompleteValueLength - 1)}…`
-    : value;
 }

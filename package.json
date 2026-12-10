@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "deploy": "node src/deploy-commands.js"
+    "deploy": "node src/deploy-commands.js",
+    "health": "node src/check-health.js"
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",

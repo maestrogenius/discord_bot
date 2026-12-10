@@ -2,6 +2,8 @@
 import net from 'node:net';
 import os from 'node:os';
 
+import { assertBotConfig, config } from './config.js';
+
 function acquireSingleInstanceLock(port = 48291) {
   return new Promise((resolve) => {
     const server = net.createServer();
@@ -23,7 +25,7 @@ function acquireSingleInstanceLock(port = 48291) {
   });
 }
 
-await acquireSingleInstanceLock();
+const instanceLockServer = config.disableInstanceLock ? null : await acquireSingleInstanceLock();
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -34,9 +36,9 @@ import {
   StringSelectMenuBuilder,
   StringSelectMenuOptionBuilder
 } from 'discord.js';
-import { assertBotConfig, config } from './config.js';
-import { ensureYtdlp } from './youtube.js';
-import { getGuildQueue } from './music-queue.js';
+import { ensureYtdlp, warmVisitorData } from './youtube.js';
+import { destroyAllQueues, getGuildQueue, getGuildQueueIfExists } from './music-queue.js';
+import { ensureSlashCommandsRegistered } from './register-commands.js';
 import {
   createQueuePagerControls,
   getQueuePageFromCustomId,
@@ -65,6 +67,7 @@ const historyPageSize = 25;
 
 assertBotConfig({ requireToken: true });
 await ensureYtdlp();
+void warmVisitorData();
 
 const client = new Client({
   intents: [
@@ -74,8 +77,46 @@ const client = new Client({
 });
 
 client.once('clientReady', () => {
-  console.log('Bot is online.');
+  console.log(`Bot is online as ${client.user?.tag || 'unknown'}.`);
   void logStartupChecks();
+  if (config.autoDeployCommands) {
+    const appId = config.clientId || client.application?.id || client.user?.id;
+    void ensureSlashCommandsRegistered({
+      token: config.token,
+      clientId: appId,
+      guildId: config.guildId
+    }).catch((err) => {
+      console.warn('[Commands] Auto-register failed:', err instanceof Error ? err.message : String(err));
+    });
+  }
+});
+
+client.on('voiceStateUpdate', (oldState, newState) => {
+  const guild = newState.guild || oldState.guild;
+  if (!guild) return;
+
+  const botId = client.user?.id;
+  if (botId && (newState.id === botId || oldState.id === botId)) {
+    if (oldState.channelId && !newState.channelId) {
+      getGuildQueueIfExists(guild.id)?.stop();
+      return;
+    }
+  }
+
+  const queue = getGuildQueueIfExists(guild.id);
+  const botChannelId = queue?.connection?.joinConfig?.channelId;
+  if (!botChannelId) return;
+
+  if (oldState.channelId === botChannelId || newState.channelId === botChannelId) {
+    const channel = guild.channels.cache.get(botChannelId);
+    if (!channel) return;
+    const humanMembers = channel.members.filter((member) => !member.user.bot).size;
+    if (humanMembers === 0) {
+      queue.scheduleEmptyChannelLeave();
+    } else {
+      queue.clearEmptyChannelTimer();
+    }
+  }
 });
 
 client.on('interactionCreate', async (interaction) => {
@@ -119,10 +160,6 @@ client.on('interactionCreate', async (interaction) => {
     }
 
     if (!interaction.isChatInputCommand()) return;
-
-    if (interaction.commandName !== 'play') {
-      console.log(`[Command] /${interaction.commandName} invoked by ${interaction.user.tag}`);
-    }
 
     if (interaction.commandName === 'play') {
       await handlePlay(interaction);
@@ -264,7 +301,6 @@ async function handleAutocomplete(interaction) {
     const choices = await getHistoryChoices(guildId, focusedValue, controller.signal);
     if (!controller.signal.aborted && !interaction.responded) {
       await interaction.respond(choices);
-      console.log(`[Autocomplete] Query: "${focusedValue}" -> responding with ${choices.length} choices`);
     }
   } catch (error) {
     if (error?.code !== 10062 && error?.code !== 40060 && error?.name !== 'AbortError') {
@@ -295,7 +331,6 @@ async function safeButtonReply(interaction, payload) {
 }
 
 async function handlePlayerButton(interaction) {
-  console.log(`[Button] ${interaction.customId} clicked by ${interaction.user.tag}`);
   const queue = getGuildQueue(interaction.guildId);
 
   if (interaction.customId === playerControlIds.queue) {
@@ -541,7 +576,6 @@ async function handleHistoryReplay(interaction, type, entryId) {
 
 async function handlePlay(interaction) {
   const query = interaction.options.getString('input') || interaction.options.getString('query');
-  console.log(`[Command] /play query: "${query || '(empty/history)'}" invoked by ${interaction.user.tag}`);
 
   await interaction.deferReply();
 
@@ -562,16 +596,27 @@ async function handlePlay(interaction) {
     id: interaction.user.id,
     tag: interaction.user.tag
   };
-  const startedAt = Date.now();
 
-  await interaction.editReply(buildPendingPlayMessage(query));
+  let completed = false;
+  const pendingTimer = setTimeout(() => {
+    if (!completed) {
+      void interaction.editReply(buildPendingPlayMessage(query)).catch(() => {});
+    }
+  }, 900);
+  pendingTimer.unref?.();
 
-  const [_, result] = await Promise.all([
-    queue.connect(voiceChannel, interaction.channel),
-    queue.add(query, requestedBy)
-  ]);
+  let result;
+  try {
+    const [, addResult] = await Promise.all([
+      queue.connect(voiceChannel, interaction.channel),
+      queue.add(query, requestedBy)
+    ]);
+    result = addResult;
+  } finally {
+    completed = true;
+    clearTimeout(pendingTimer);
+  }
 
-  console.log(`[perf] /play completed in ${Date.now() - startedAt}ms (${result.sourceType})`);
   await interaction.editReply(formatPlayResult(queue, result));
   void recordPlayQuery(interaction.guildId, interaction.user.id, query).catch(() => {});
   if (result.isPlaylist && result.acceptedCount > 0) {
@@ -715,7 +760,6 @@ function buildQueuePagePayload(queue, page) {
 }
 
 async function handleQueueSelectMenu(interaction) {
-  console.log(`[SelectMenu] queue:select_track invoked by ${interaction.user.tag}`);
   const queue = getGuildQueue(interaction.guildId);
   const targetIndex = Number.parseInt(interaction.values[0], 10);
 
@@ -823,13 +867,8 @@ function buildHistoryControls(entries, view) {
 }
 
 async function handleHistorySelectMenu(interaction) {
-  console.log(`[SelectMenu] history:select_replay invoked by ${interaction.user.tag}`);
   const [type, entryId] = interaction.values[0].split(':');
   await handleHistoryReplay(interaction, type, entryId);
-}
-
-function escapeMarkdown(value) {
-  return String(value || 'Неизвестный трек').replaceAll(/[\\`*_{}\[\]()<>#+\-.!|]/g, '\\$&');
 }
 
 function formatQueueStateSuffix(track) {
@@ -866,19 +905,41 @@ function shortenText(value, maxLength) {
 
 await client.login(config.token);
 
+let isShuttingDown = false;
+function gracefulShutdown(signalName) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`[Shutdown] Received ${signalName}, cleaning up...`);
+  destroyAllQueues();
+  try {
+    client.destroy();
+  } catch {}
+  try {
+    instanceLockServer?.close();
+  } catch {}
+  process.exit(0);
+}
+
+process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
 async function logStartupChecks() {
   const checks = [
     ['Discord API', 'https://discord.com/api/v10/gateway'],
     ['YouTube', 'https://www.youtube.com']
   ];
 
-  for (const [label, url] of checks) {
-    try {
-      await withTimeout(fetch(url, { method: 'HEAD' }), 4_000);
-      console.log(`${label}: OK`);
-    } catch (error) {
-      console.warn(`${label}: unavailable`);
-      console.warn(error instanceof Error ? error.message : String(error));
-    }
-  }
+  const results = await Promise.all(
+    checks.map(async ([label, url]) => {
+      try {
+        await withTimeout(fetch(url, { method: 'HEAD' }), 4_000);
+        return `${label}: OK`;
+      } catch (error) {
+        console.warn(`[Startup] ${label} unavailable:`, error instanceof Error ? error.message : String(error));
+        return `${label}: FAIL`;
+      }
+    })
+  );
+
+  console.log(`[Startup] ${results.join(' | ')}`);
 }

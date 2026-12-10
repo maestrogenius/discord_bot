@@ -1,0 +1,17 @@
+services:
+  bot:
+    build: .
+    container_name: discord-music-bot
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      # Раскомментируйте строку ниже, если используете файл cookies для YouTube:
+      # - ./youtube-cookies.txt:/app/youtube-cookies.txt:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

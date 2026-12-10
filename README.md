@@ -1,88 +1,95 @@
 # Discord Music Bot
 
-Музыкальный Discord-бот на Node.js с поддержкой Components V2, аудиофильтрами (Slowed, Bassboost, Speed UP, 8D Audio), Smart Crossfade, автоплеем и поиском по YouTube / Spotify.
+Быстрый музыкальный Discord-бот с кэшированием треков в RAM, параллельной предзагрузкой очереди, аудиофильтрами, Smart Crossfade и умным Autoplay (на базе YouTube Music Radio + Deezer).
 
 ## Возможности
 
-- **Воспроизведение (`/play`)**: треки и плейлисты YouTube / Spotify, быстрый поиск с автодополнением (Deezer/iTunes).
-- **Аудиофильтры на лету**: Slowed + Reverb, Bassboosted (Hard), Speed UP, 8D Audio.
-- **Smart Crossfade (`/crossfade`)**: плавный переход между песнями.
-- **Smart Autoplay**: автоматический подбор похожих треков при окончании очереди.
-- **Очередь и история**: `/queue` (постраничный просмотр очереди), `/history` (повтор недавних треков в один клик).
-- **Интерактивные кнопки**: управление воспроизведением прямо под карточкой трека.
+* **`/play`** — поиск по тексту с автодополнением (Deezer / iTunes / история), YouTube-ссылки, YouTube-плейлисты, треки/альбомы/плейлисты Spotify.
+* **Быстрый старт и мгновенный Skip**:
+  * до 5 треков вперёд предзагружаются параллельно и буферизуются в оперативную память (до 180 МБ LRU-кэша);
+  * переключение (`SKIP`, `BACK`, `REPLAY`), перемотка при фильтрах и `Crossfade` работают из памяти без сетевых задержек.
+* **Аудиофильтры на лету**: `Slowed + Reverb`, `Bassboosted (Hard)`, `Speed UP`, `8D Audio`.
+* **`/crossfade`** — плавный переход между треками (`Smart Crossfade`).
+* **`/autoplay`** — автоподбор похожих треков в стиле Spotify / Яндекс.Музыки с учётом контекста сессии, ротацией артистов и реакцией на быстрые скипы.
+* **`/queue`**, **`/history`**, **`/skip`**, **`/pause`**, **`/resume`**, **`/loop`**, **`/shuffle`**, **`/nowplaying`**, **`/stop`**.
+* **Автоматическая регистрация slash-команд** при старте и автовыход, если все вышли из голосового канала.
 
 ---
 
-## 1. Создание и настройка бота в Discord
+## 1. Создание бота в Discord (1 минута)
 
-1. Перейдите в [Discord Developer Portal](https://discord.com/developers/applications) и нажмите кнопку **New Application**.
-2. В разделе **General Information** скопируйте **Application ID** (это значение для `DISCORD_CLIENT_ID`).
-3. Перейдите во вкладку **Bot**:
-   - Нажмите **Reset Token** и скопируйте полученный ключ (это значение для `DISCORD_TOKEN`).
-   - В блоке **Privileged Gateway Intents** включите **Server Members Intent**.
-4. Перейдите во вкладку **OAuth2** -> **URL Generator**:
-   - В блоке **Scopes** отметьте: `bot`, `applications.commands`.
-   - В блоке **Bot Permissions** отметьте: `Connect`, `Speak`, `Send Messages`, `View Channel`, `Read Message History`.
-   - Скопируйте полученную ссылку внизу страницы, откройте в браузере и добавьте бота на свой Discord-сервер.
+1. Откройте [Discord Developer Portal](https://discord.com/developers/applications) и нажмите **New Application**.
+2. В разделе **Bot**:
+   * нажмите **Reset Token** и скопируйте токен — это ваш `DISCORD_TOKEN`.
+3. В разделе **OAuth2 -> URL Generator**:
+   * в **Scopes** отметьте `bot` и `applications.commands`;
+   * в **Bot Permissions** отметьте `View Channel`, `Connect`, `Speak`, `Send Messages`, `Read Message History`;
+   * откройте сгенерированную ссылку и добавьте бота на ваш сервер.
 
 ---
 
-## 2. Установка и запуск
+## 2. Запуск на чистом компьютере
 
-### Требования
-- Node.js версии 20+
-- ОС: Linux (Ubuntu/Debian) или Windows
+### Способ A: Через Docker (самый простой, Windows / Linux / macOS)
 
-### Быстрый старт
+Никакие Node.js, FFmpeg и `yt-dlp` на компьютер ставить не нужно — всё уже настроено внутри контейнера.
 
-1. Установите зависимости:
-   ```bash
-   npm install
-   ```
-
-2. Скопируйте шаблон `.env.example` в `.env` и заполните:
+1. Установите [Docker Desktop](https://www.docker.com/products/docker-desktop/) (или Docker Engine на Linux).
+2. Скопируйте `.env.example` в `.env` и вставьте `DISCORD_TOKEN` (при желании — `DISCORD_GUILD_ID` для мгновенного появления команд на конкретном сервере):
    ```env
    DISCORD_TOKEN=ваш_токен_бота
-   DISCORD_CLIENT_ID=id_приложения
-   DISCORD_GUILD_ID=id_сервера  # опционально, для мгновенной регистрации команд на конкретном сервере
+   DISCORD_GUILD_ID=
    ```
+3. Запустите:
+   * **На Windows**: двойным кликом по `start-docker.bat`, **или**
+   * **В терминале** (Windows / Linux / macOS):
+     ```bash
+     docker compose up -d --build
+     ```
 
-3. Зарегистрируйте слэш-команды в Discord:
-   ```bash
-   npm run deploy
-   ```
-
-4. Запустите бота:
-   ```bash
-   npm start
-   ```
-
----
-
-## 3. Развертывание на сервере (Linux / VPS через PM2)
-
-Для постоянной работы бота в фоновом режиме:
-
+Полезные команды Docker:
 ```bash
-# Установка PM2
-npm install -g pm2
-
-# Запуск бота
-pm2 start src/index.js --name "music-bot"
-
-# Настройка автозапуска при перезагрузке сервера
-pm2 save
-pm2 startup
+docker compose logs -f        # просмотр логов в реальном времени
+docker compose restart        # перезапуск
+docker compose down           # остановка
+docker compose up -d --build  # обновление после изменений
 ```
 
+История воспроизведения и хэш команд сохраняются в папке `./data`.
+
 ---
 
-## 4. Как запустить музыку в самом Discord
+### Способ B: В 1 клик на Windows без Docker
 
-1. Зайдите в любой голосовой канал на вашем сервере.
-2. В любом текстовом канале напишите слэш-команду:
-   ```text
-   /play query: название песни или ссылка (YouTube / Spotify)
-   ```
-3. Бот подключится к вашему голосовому каналу, отправит карточку плеера и начнет воспроизведение.
-4. Переключать треки, ставить на паузу и включать фильтры звука можно нажатием кнопок прямо под карточкой трека.
+1. Скачайте/распакуйте проект в любую папку.
+2. Запустите `start-bot.bat`.
+3. Скрипт сам:
+   * проверит наличие **Node.js 20+** (и при необходимости предложит установить через `winget`);
+   * установит зависимости (`npm install --omit=dev`);
+   * создаст `.env` и попросит вставить `DISCORD_TOKEN` прямо в окне;
+   * скачает `yt-dlp.exe` при первом запуске и сам зарегистрирует slash-команды в Discord.
+
+---
+
+### Способ C: Ручной запуск (Linux / Windows)
+
+Требуется **Node.js 20+**.
+
+```bash
+npm install --omit=dev
+cp .env.example .env   # на Windows: Copy-Item .env.example .env
+# Заполните DISCORD_TOKEN в .env
+npm start
+```
+
+Дополнительные команды:
+* `npm run health` — диагностика Discord, FFmpeg, yt-dlp, поиска, потоков, Autoplay и Spotify;
+* `npm run deploy` — принудительная перерегистрация slash-команд (требует `DISCORD_CLIENT_ID` в `.env`);
+* `npm run dev` — запуск с автоперезапуском при изменении файлов.
+
+---
+
+## Важные примечания
+
+* **Не запускайте два экземпляра бота с одним и тем же `DISCORD_TOKEN` одновременно** на разных ПК или терминалах — это вызовет конфликт голосового соединения и очередей.
+* **YouTube cookies**: для большинства видео cookies не нужны. Если YouTube начнёт требовать вход или подтверждение возраста, укажите в `.env` либо `YTDLP_COOKIES_FROM_BROWSER=edge` (на Windows, закрыв браузер перед запуском), либо путь к файлу `YTDLP_COOKIES=./youtube-cookies.txt` (в `docker-compose.yml` для этого есть готовый закомментированный volume).

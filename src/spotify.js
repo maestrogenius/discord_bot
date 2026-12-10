@@ -1,12 +1,20 @@
 // Discord Music Bot
 import spotifyUrlInfo from 'spotify-url-info';
 
-const { getData, getTracks } = spotifyUrlInfo(fetch);
+const SPOTIFY_TIMEOUT_MS = 12_000;
+
+function fetchWithTimeout(input, init = {}) {
+  const signal = init.signal || AbortSignal.timeout(SPOTIFY_TIMEOUT_MS);
+  return fetch(input, { ...init, signal });
+}
+
+const { getData, getTracks } = spotifyUrlInfo(fetchWithTimeout);
 
 export function isSpotifyUrl(value) {
   try {
     const url = new URL(value);
-    return url.hostname === 'open.spotify.com' || url.hostname === 'spotify.link';
+    const host = url.hostname.replace(/^www\./, '');
+    return host === 'open.spotify.com' || host === 'spotify.link' || host === 'spoti.fi';
   } catch {
     return false;
   }
@@ -15,15 +23,34 @@ export function isSpotifyUrl(value) {
 export function isSpotifyPlaylistOrAlbumUrl(value) {
   try {
     const url = new URL(value);
-    return url.hostname === 'open.spotify.com' && /^\/(playlist|album)\//.test(url.pathname);
+    const host = url.hostname.replace(/^www\./, '');
+    return host === 'open.spotify.com' && /^\/(?:intl-[a-z-]+\/)?(playlist|album)\//.test(url.pathname);
   } catch {
     return false;
   }
 }
 
+async function resolveSpotifyUrl(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/^www\./, '');
+    if (host === 'spotify.link' || host === 'spoti.fi') {
+      const res = await fetchWithTimeout(value, { method: 'GET', redirect: 'follow' });
+      return res.url || value;
+    }
+    // Strip /intl-xx prefix so spotify-url-info parses localized URLs reliably
+    if (host === 'open.spotify.com' && /^\/intl-[a-z-]+\//.test(url.pathname)) {
+      url.pathname = url.pathname.replace(/^\/intl-[a-z-]+/, '');
+      return url.toString();
+    }
+  } catch {}
+  return value;
+}
+
 export async function getSpotifyCollectionTitle(url) {
   try {
-    const data = await getData(url);
+    const resolvedUrl = await resolveSpotifyUrl(url);
+    const data = await getData(resolvedUrl);
     return (data?.type === 'playlist' || data?.type === 'album') && data?.name
       ? String(data.name)
       : null;
@@ -40,7 +67,8 @@ function getArtistNames(artists) {
 }
 
 export async function spotifyToSearchQueries(url) {
-  const data = await getData(url);
+  const resolvedUrl = await resolveSpotifyUrl(url);
+  const data = await getData(resolvedUrl);
   const type = data?.type;
 
   const buildTrack = (rawTrack, fallbackUrl) => {
@@ -53,13 +81,12 @@ export async function spotifyToSearchQueries(url) {
 
     if (!title) return null;
 
-    // Очищаем заголовок от суффиксов изданий и ремастеров
+    // Clean edition/remaster suffixes
     const cleanTitle = title
       .replace(/\s*-\s*(Remastered|Remaster|Live|Radio Edit|Bonus Track).*$/i, '')
       .replace(/\s*\((Remastered|Remaster|Live|Radio Edit|Bonus Track).*\)/i, '')
       .trim();
 
-    // Естественный поисковый запрос без кавычек и без минусов: "Баста GUF Only Today"
     const searchQuery = artistsString ? `${artistsString} ${cleanTitle}` : cleanTitle;
 
     const thumbnail = track?.album?.images?.[0]?.url
@@ -81,17 +108,17 @@ export async function spotifyToSearchQueries(url) {
   };
 
   if (type === 'track') {
-    const built = buildTrack(data, url);
+    const built = buildTrack(data, resolvedUrl);
     return built ? [built] : [];
   }
 
   if (type === 'playlist' || type === 'album') {
-    const tracks = await getTracks(url);
+    const tracks = await getTracks(resolvedUrl);
     if (!Array.isArray(tracks)) return [];
 
     return tracks
       .map((track) => {
-        const result = buildTrack(track, url);
+        const result = buildTrack(track, resolvedUrl);
         return result ? { ...result, sourcePlaylistTitle: data?.name || null } : null;
       })
       .filter(Boolean);

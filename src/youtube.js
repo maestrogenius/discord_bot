@@ -391,6 +391,24 @@ function cleanAuthorName(author) {
   return String(author).replace(/ - Topic$/i, '').trim() || null;
 }
 
+function isPermanentVideoError(message) {
+  const lower = String(message || '').toLowerCase();
+  return lower.includes('blocked due to')
+    || lower.includes('claimed content')
+    || lower.includes('copyright')
+    || lower.includes('account associated with this video has been terminated')
+    || lower.includes('no longer available')
+    || lower.includes('video unavailable')
+    || lower.includes('this video is not available')
+    || lower.includes('this video has been removed')
+    || lower.includes('private video')
+    || lower.includes('confirm your age')
+    || lower.includes('sign in to confirm')
+    || lower.includes('заблокировано')
+    || lower.includes('удален')
+    || lower.includes('недоступно');
+}
+
 /**
  * Fast direct InnerTube VISIONOS /player lookup (~250ms).
  * Returns both streamInfo (audio-only Opus 251 preferred) and video metadata!
@@ -440,6 +458,19 @@ async function fetchVisionOsPlayer(videoId, timeoutMs = 4500) {
   }
 
   if (!data || data?.playabilityStatus?.status !== 'OK') {
+    const reason = data?.playabilityStatus?.reason || '';
+    const pStatus = data?.playabilityStatus?.status || '';
+    if (
+      (pStatus === 'ERROR' || pStatus === 'UNPLAYABLE') &&
+      reason &&
+      isPermanentVideoError(reason) &&
+      !reason.toLowerCase().includes('войдите') &&
+      !reason.toLowerCase().includes('sign in')
+    ) {
+      const err = new Error(`Video unavailable: ${reason}`);
+      err.isPermanent = true;
+      throw err;
+    }
     return null;
   }
 
@@ -950,7 +981,8 @@ export async function resolveYoutubeItems(query, requestedBy, options = {}) {
 
     const isUnavailablePlaylistEntry = (entry) => {
       if (!entry || !(entry.url || entry.webpage_url || entry.id)) return true;
-      const t = String(entry.title || '').trim();
+      if (!entry.title) return true;
+      const t = String(entry.title).trim();
       return t === '[Deleted video]' || t === '[Private video]';
     };
 
@@ -1172,7 +1204,10 @@ export async function getStreamInfo(url, options = {}) {
           setLruCache(streamUrlCache, normalizedUrl, visionResult.streamInfo, MAX_STREAM_CACHE_SIZE);
           return visionResult.streamInfo;
         }
-      } catch {
+      } catch (err) {
+        if (err?.isPermanent) {
+          throw err;
+        }
         // Fall through to yt-dlp
       }
     }
@@ -1200,13 +1235,13 @@ export async function getStreamInfo(url, options = {}) {
       } catch (error) {
         lastError = error;
         const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('confirm your age') || message.includes('Sign in to confirm') || message.includes('Private video')) {
+        if (isPermanentVideoError(message)) {
           break;
         }
       }
     }
 
-    if (hasCookieConfig()) {
+    if (hasCookieConfig() && !isPermanentVideoError(lastError?.message)) {
       for (const args of clientProfiles) {
         try {
           const output = await execYtdlp(args, options, false);
@@ -1219,15 +1254,20 @@ export async function getStreamInfo(url, options = {}) {
         } catch (error) {
           lastError = error;
           const message = error instanceof Error ? error.message : String(error);
-          if (message.includes('confirm your age') || message.includes('Sign in to confirm') || message.includes('Private video')) {
+          if (isPermanentVideoError(message)) {
             break;
           }
         }
       }
     }
 
-    logSlowOperation('getStreamInfo failed', startedAt);
-    console.error(`[getStreamUrl] Failed to extract stream URL for ${normalizedUrl}:`, lastError instanceof Error ? lastError.message : lastError);
+    const finalMsg = lastError instanceof Error ? lastError.message.split('\n').at(-1) : String(lastError);
+    if (isPermanentVideoError(finalMsg)) {
+      console.warn(`[getStreamInfo] Unavailable (${normalizedUrl}): ${finalMsg}`);
+    } else {
+      logSlowOperation('getStreamInfo failed', startedAt);
+      console.error(`[getStreamUrl] Failed to extract stream URL for ${normalizedUrl}:`, finalMsg);
+    }
     throw lastError;
   })();
 

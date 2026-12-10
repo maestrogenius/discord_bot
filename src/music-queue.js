@@ -312,18 +312,27 @@ function rankTrackCandidates(candidates, sourceTrack) {
 }
 
 function isRecoverableTrackError(error) {
-  const message = error instanceof Error ? error.message : String(error);
+  const lower = (error instanceof Error ? error.message : String(error)).toLowerCase();
 
-  return message.includes('Video unavailable')
-    || message.includes('This video is not available')
-    || message.includes('copyright claim')
-    || message.includes('Sign in to confirm')
-    || message.includes('confirm your age')
-    || message.includes('inappropriate for some users')
-    || message.includes('No matching track found')
-    || message.includes('No playable source found')
-    || message.includes('403 Forbidden')
-    || message.includes('Server returned 403');
+  return lower.includes('video unavailable')
+    || lower.includes('this video is not available')
+    || lower.includes('no longer available')
+    || lower.includes('has been removed')
+    || lower.includes('terminated')
+    || lower.includes('blocked due to')
+    || lower.includes('claimed content')
+    || lower.includes('copyright')
+    || lower.includes('sign in to confirm')
+    || lower.includes('confirm your age')
+    || lower.includes('inappropriate for some users')
+    || lower.includes('private video')
+    || lower.includes('no matching track found')
+    || lower.includes('no playable source found')
+    || lower.includes('403 forbidden')
+    || lower.includes('server returned 403')
+    || lower.includes('заблокировано')
+    || lower.includes('удален')
+    || lower.includes('недоступно');
 }
 
 function needsTrackMetadata(item) {
@@ -965,7 +974,7 @@ export class MusicQueue {
       if (isRecoverableTrackError(error)) {
         console.warn(`[Play] Skipping unavailable track "${this.current?.title || 'unknown'}": ${error?.message || error}`);
       } else {
-        console.error('[Play] Playback failed:', error);
+        console.error('[Play] Playback failed:', error?.message || error);
       }
 
       if (this.current) {

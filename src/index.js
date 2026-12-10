@@ -1,8 +1,47 @@
 // Discord Music Bot
+import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import util from 'node:util';
 
 import { assertBotConfig, config } from './config.js';
+
+function initErrorFileLogger() {
+  try {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const logDir = path.resolve(__dirname, '..', 'data');
+    const logPath = path.join(logDir, 'bot-errors.log');
+    fs.mkdirSync(logDir, { recursive: true });
+    try {
+      const stat = fs.statSync(logPath);
+      if (stat.size > 256 * 1024) {
+        fs.truncateSync(logPath, 0);
+      }
+    } catch {}
+
+    const writeEntry = (level, args) => {
+      try {
+        const line = `[${new Date().toISOString()}] [${level}] ${util.format(...args)}\n`;
+        fs.appendFile(logPath, line, () => {});
+      } catch {}
+    };
+
+    const origWarn = console.warn.bind(console);
+    const origError = console.error.bind(console);
+    console.warn = (...args) => {
+      origWarn(...args);
+      writeEntry('WARN', args);
+    };
+    console.error = (...args) => {
+      origError(...args);
+      writeEntry('ERROR', args);
+    };
+  } catch {}
+}
+
+initErrorFileLogger();
 
 function acquireSingleInstanceLock(port = 48291) {
   return new Promise((resolve) => {

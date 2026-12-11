@@ -164,7 +164,15 @@ function spawnYtdlp(args, signal = null) {
 
     emitter.on('error', (err) => reject(err));
 
+    const onAbort = () => {
+      try { emitter.ytDlpProcess?.kill('SIGKILL'); } catch {}
+      reject(new Error('Operation aborted'));
+    };
+
     emitter.on('close', (code) => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+      }
       if (code === 0 || stdoutData.trim().length > 0) {
         resolve(stdoutData);
       } else {
@@ -175,14 +183,10 @@ function spawnYtdlp(args, signal = null) {
 
     if (signal) {
       if (signal.aborted) {
-        try { emitter.ytDlpProcess?.kill('SIGKILL'); } catch {}
-        reject(new Error('Operation aborted'));
+        onAbort();
         return;
       }
-      signal.addEventListener('abort', () => {
-        try { emitter.ytDlpProcess?.kill('SIGKILL'); } catch {}
-        reject(new Error('Operation aborted'));
-      }, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
     }
   });
 }
@@ -329,7 +333,7 @@ async function getVideoInfo(args, options = {}) {
     } catch (error) {
       lastError = error;
       const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('This playlist type is unviewable') || message.includes('Private video')) {
+      if (message.includes('This playlist type is unviewable') || isPermanentVideoError(message)) {
         break;
       }
 
@@ -347,8 +351,13 @@ async function getVideoInfo(args, options = {}) {
     }
   }
 
-  logSlowOperation('yt-dlp metadata lookup failed', startedAt);
-  console.error('[getVideoInfo] Failed to fetch metadata:', lastError instanceof Error ? lastError.message : lastError);
+  const finalMsg = lastError instanceof Error ? lastError.message.split('\n').find((l) => l.includes('ERROR:')) || lastError.message.split('\n').at(-1) : String(lastError);
+  if (isPermanentVideoError(finalMsg)) {
+    console.warn(`[yt-dlp] Unavailable/restricted: ${finalMsg}`);
+  } else {
+    logSlowOperation('yt-dlp metadata lookup failed', startedAt);
+    console.error('[getVideoInfo] Failed to fetch metadata:', finalMsg);
+  }
   throw lastError;
 }
 
@@ -1205,7 +1214,7 @@ export async function getStreamInfo(url, options = {}) {
           return visionResult.streamInfo;
         }
       } catch (err) {
-        if (err?.isPermanent) {
+        if (err?.isPermanent && !hasCookieConfig()) {
           throw err;
         }
         // Fall through to yt-dlp

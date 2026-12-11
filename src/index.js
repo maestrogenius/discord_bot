@@ -312,7 +312,19 @@ client.on('interactionCreate', async (interaction) => {
       console.warn(`[Interaction] ${interaction.commandName ? '/' + interaction.commandName : interaction.customId || 'interaction'} timed out (expired before receipt).`);
       return;
     }
-    console.error('Interaction failed:', error);
+    const errMsg = error instanceof Error ? error.message : String(error);
+    const isExpectedUserError = errMsg.includes('Sign in to confirm')
+      || errMsg.includes('confirm your age')
+      || errMsg.includes('Video unavailable')
+      || errMsg.includes('Private video')
+      || errMsg.includes('blocked due to')
+      || errMsg.includes('У бота нет прав');
+    if (isExpectedUserError) {
+      const shortLine = errMsg.split('\n').find((l) => l.includes('ERROR:')) || errMsg.split('\n')[0];
+      console.warn(`[Interaction] ${interaction.commandName ? '/' + interaction.commandName : interaction.customId || 'interaction'}: ${shortLine}`);
+    } else {
+      console.error('Interaction failed:', error);
+    }
     await safeInteractionResponse(interaction, getUserFacingError(error));
   }
 });
@@ -694,11 +706,22 @@ function getUserFacingError(error) {
     return 'Не удалось найти playable-версию трека. Попробуйте более точный запрос или другую ссылку.';
   }
 
+  if (message.includes('confirm your age') || message.includes('inappropriate for some users')) {
+    return [
+      'Это видео ограничено по возрасту (18+) на YouTube.',
+      'Для его воспроизведения нужны авторизованные cookies в `.env` (`YTDLP_COOKIES_FROM_BROWSER` или `YTDLP_COOKIES`), либо выберите другую версию трека.'
+    ].join('\n');
+  }
+
   if (message.includes('Sign in to confirm') || message.includes('not a bot')) {
     return [
       'YouTube просит подтвердить вход и блокирует yt-dlp.',
       'Войдите в YouTube в Edge/Chrome и укажите в `.env`: `YTDLP_COOKIES_FROM_BROWSER=edge` или `chrome`, затем закройте браузер и перезапустите бота.'
     ].join('\n');
+  }
+
+  if (message.includes('Video unavailable') || message.includes('Private video') || message.includes('blocked due to')) {
+    return 'Этот трек недоступен на YouTube (удалён, приватный или заблокирован правообладателем).';
   }
 
   return 'Не удалось выполнить команду.';

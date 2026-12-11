@@ -189,8 +189,9 @@ async function searchItunesTracks(query, limit = 15, timeoutMs = 1200, parentSig
   if (parentSignal?.aborted) return [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
   if (parentSignal) {
-    parentSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
   }
 
   try {
@@ -223,6 +224,9 @@ async function searchItunesTracks(query, limit = 15, timeoutMs = 1200, parentSig
     return [];
   } finally {
     clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
   }
 }
 
@@ -238,8 +242,9 @@ async function searchDeezerTracks(query, limit = 15, timeoutMs = 2000, parentSig
   if (parentSignal?.aborted) return [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
   if (parentSignal) {
-    parentSignal.addEventListener('abort', () => controller.abort(), { once: true });
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
   }
 
   try {
@@ -272,6 +277,9 @@ async function searchDeezerTracks(query, limit = 15, timeoutMs = 2000, parentSig
     return [];
   } finally {
     clearTimeout(timer);
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
   }
 }
 

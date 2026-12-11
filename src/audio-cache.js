@@ -612,8 +612,15 @@ class AudioMemoryCache {
 
         if (!canContinue && !closed && !res.destroyed) {
           await new Promise((resolve) => {
-            res.once('drain', resolve);
-            res.once('close', resolve);
+            const onDone = () => {
+              res.removeListener('drain', onDone);
+              res.removeListener('close', onDone);
+              res.removeListener('error', onDone);
+              resolve();
+            };
+            res.once('drain', onDone);
+            res.once('close', onDone);
+            res.once('error', onDone);
           });
         }
       }
